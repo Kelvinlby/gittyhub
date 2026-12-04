@@ -2101,6 +2101,42 @@ impl Code {
         );
     }
 
+    fn drop_selected(self: &Rc<Self>, run: Vec<Commit>) {
+        let ctx = self.ctx.clone();
+        let pushed = {
+            let unpushed = self.unpushed.borrow();
+            run.iter().any(|c| !unpushed.contains(&c.oid))
+        };
+        if run.iter().any(|c| c.parents.len() > 1) {
+            ctx.toast("Cannot drop merge commits");
+            return;
+        }
+        let oldest = run.last().map(|c| c.oid.clone()).unwrap_or_default();
+        let count = run.len();
+        glib::spawn_future_local(async move {
+            let (title, body) = if pushed {
+                (
+                    "Rewrite Pushed History?".to_owned(),
+                    "Some of these commits are already on a remote. Dropping them means you will need to force push, which can disrupt others working on this branch.",
+                )
+            } else {
+                (
+                    format!("Drop {count} Commits?"),
+                    "The commits and their changes will be removed from the branch.",
+                )
+            };
+            if !util::confirm(&ctx.parent(), &title, body, "Drop", true).await {
+                return;
+            }
+            let c = ctx.clone();
+            ctx.git(
+                "Drop Commits",
+                move |l| git_backend::drop_range(l, &oldest, count),
+                move |_| c.toast(&format!("Dropped {count} commits")),
+            );
+        });
+    }
+
     fn commit_menu(self: &Rc<Self>, c: &Commit, unpushed: bool) -> Vec<(String, Callback)> {
         let ctx = self.ctx.clone();
         let oid = c.oid.clone();
@@ -2133,6 +2169,7 @@ impl Code {
         }
         items.push((String::new(), Rc::new(|| {})));
         if let Some(run) = self.selected_run(&c.oid) {
+            let drop_run = run.clone();
             items.push((
                 format!("Squash {} Selected Commits into One…", run.len()),
                 {
@@ -2144,6 +2181,14 @@ impl Code {
                     })
                 },
             ));
+            items.push((format!("Drop {} Selected Commits…", drop_run.len()), {
+                let w = Rc::downgrade(self);
+                Rc::new(move || {
+                    if let Some(v) = w.upgrade() {
+                        v.drop_selected(drop_run.clone());
+                    }
+                })
+            }));
             items.push((String::new(), Rc::new(|| {})));
         }
         if unpushed {

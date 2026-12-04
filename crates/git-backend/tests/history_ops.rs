@@ -281,3 +281,24 @@ fn squash_range_in_middle() {
     let files = loc.git(&["ls-tree", "--name-only", "HEAD~1"]).unwrap();
     assert_eq!(files.lines().collect::<Vec<_>>(), ["a", "b", "c", "d"]);
 }
+
+#[test]
+fn drop_range_of_dependent_commits() {
+    // Each commit edits the same line, so dropping them one at a time oldest-first conflicts.
+    let (loc, dir) = repo("drop-range");
+    commit(&loc, "f", "0\n", "c0");
+    commit(&loc, "f", "1\n", "c1");
+    commit(&loc, "f", "2\n", "c2");
+    commit(&loc, "f", "3\n", "c3");
+    let c2 = loc.git(&["rev-parse", "HEAD~1"]).unwrap();
+    std::fs::write(dir.join("g"), "x").unwrap();
+    // Run reaching HEAD: reset, keeping the untracked file.
+    git_backend::drop_range(&loc, c2.trim(), 2).unwrap();
+    assert_eq!(subjects(&loc), ["c1", "c0"]);
+    assert!(dir.join("g").exists());
+    // Run in the middle: one rebase.
+    commit(&loc, "h", "h\n", "c4");
+    let c1 = loc.git(&["rev-parse", "HEAD~1"]).unwrap();
+    git_backend::drop_range(&loc, c1.trim(), 1).unwrap();
+    assert_eq!(subjects(&loc), ["c4", "c0"]);
+}

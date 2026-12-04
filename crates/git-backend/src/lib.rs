@@ -8,7 +8,7 @@ pub mod watch;
 
 pub use location::{Location, shell_quote, ssh_command};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 const US: char = '\u{1f}';
 const RS: char = '\u{1e}';
@@ -829,6 +829,9 @@ pub enum Rewrite {
 
 /// Rewrite history at `oid` with a scripted interactive rebase (autostashing local changes).
 pub fn rewrite(loc: &Location, oid: &str, how: Rewrite) -> Result<()> {
+    if how == Rewrite::Drop {
+        return drop_range(loc, oid, 1);
+    }
     let is_head = loc.git(&["rev-parse", "HEAD"])?.trim() == loc.git(&["rev-parse", oid])?.trim();
     if let Rewrite::Reword(msg) = &how
         && is_head
@@ -943,6 +946,63 @@ pub fn squash_range(loc: &Location, oldest: &str, count: usize, message: &str) -
     let env = [
         ("GIT_SEQUENCE_EDITOR", seq.as_str()),
         ("GIT_EDITOR", editor.as_str()),
+    ];
+    loc.git_env(&env, &args, None).map(drop)
+}
+
+/// Drop `count` consecutive commits, starting at `oldest` and going towards HEAD, in one go.
+/// When the run reaches HEAD the branch is simply reset to the run's parent (local changes are
+/// kept by autostashing); otherwise one scripted rebase replays the later commits on top.
+pub fn drop_range(loc: &Location, oldest: &str, count: usize) -> Result<()> {
+    if count == 0 {
+        return Ok(());
+    }
+    let base = format!("{oldest}^");
+    let has_base = loc.git_ok(&["rev-parse", "-q", "--verify", &base]);
+    let range = if has_base {
+        format!("{base}..HEAD")
+    } else {
+        "HEAD".into()
+    };
+    let oids = loc.git(&["rev-list", "--reverse", &range])?;
+    let oldest_full = loc.git(&["rev-parse", oldest])?;
+    let total = oids.lines().count();
+    if oids.lines().next() != Some(oldest_full.trim()) || total < count {
+        bail!("the selected commits are not a run on the current branch");
+    }
+    if total == count && has_base {
+        // Nothing to replay: move the branch back, keeping uncommitted work.
+        let dirty = !loc
+            .git(&["status", "--porcelain", "--untracked-files=no"])?
+            .trim()
+            .is_empty();
+        if dirty {
+            loc.git(&["stash", "push", "-q", "-m", "gittyhub: drop commits"])?;
+        }
+        loc.git(&["reset", "-q", "--hard", &base])?;
+        if dirty {
+            loc.git(&["stash", "pop", "-q"])
+                .context("commits dropped, but restoring your local changes conflicted; they are kept in the stash")?;
+        }
+        return Ok(());
+    }
+    if !loc
+        .git(&["rev-list", "--merges", &range])?
+        .trim()
+        .is_empty()
+    {
+        bail!("rewriting history across merge commits is not supported");
+    }
+    let seq = format!("sed -i 1,{count}s/^pick/drop/");
+    let mut args = vec!["rebase", "-i", "--autostash"];
+    if has_base {
+        args.push(&base);
+    } else {
+        args.push("--root");
+    }
+    let env = [
+        ("GIT_SEQUENCE_EDITOR", seq.as_str()),
+        ("GIT_EDITOR", "true"),
     ];
     loc.git_env(&env, &args, None).map(drop)
 }
