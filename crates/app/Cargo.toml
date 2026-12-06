@@ -6,6 +6,7 @@ license.workspace = true
 build = "build.rs"
 
 [dependencies]
+futures-channel = "0.3"
 gtk.workspace = true
 adw.workspace = true
 sourceview.workspace = true

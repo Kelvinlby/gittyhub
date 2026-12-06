@@ -240,6 +240,7 @@ name = "gittyhub"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "futures-channel",
  "gh-backend",
  "git-backend",
  "gtk4",

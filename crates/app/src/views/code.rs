@@ -1999,18 +1999,17 @@ impl Code {
             move |r| {
                 let messages = r.unwrap_or_default();
                 glib::spawn_future_local(async move {
-                    let Some(v) = form::run(
+                    let Some(msg) = form::commit_message(
                         &ctx.parent(),
                         "Squash Unpushed Commits",
                         "All commits that are not yet pushed become one commit.",
                         "Squash",
-                        vec![Field::text("Message", messages.trim())],
+                        &messages,
                     )
                     .await
                     else {
                         return;
                     };
-                    let msg = v[0].text();
                     let c = ctx.clone();
                     ctx.git(
                         "Squash",
@@ -2078,18 +2077,17 @@ impl Code {
                     {
                         return;
                     }
-                    let Some(v) = form::run(
+                    let Some(msg) = form::commit_message(
                         &ctx.parent(),
                         &format!("Squash {count} Commits"),
                         "The selected commits become one commit; later commits are kept on top.",
                         "Squash",
-                        vec![Field::text("Message", messages.trim())],
+                        &messages,
                     )
                     .await
                     else {
                         return;
                     };
-                    let msg = v[0].text();
                     let c = ctx.clone();
                     ctx.git(
                         "Squash",
@@ -2487,18 +2485,12 @@ fn reword(ctx: Rc<Ctx>, oid: String) {
         move |r| {
             let msg = r.unwrap_or_default();
             glib::spawn_future_local(async move {
-                let Some(v) = form::run(
-                    &c.parent(),
-                    "Edit Commit Message",
-                    "",
-                    "Save",
-                    vec![Field::text("Message", msg.trim())],
-                )
-                .await
+                let Some(msg) =
+                    form::commit_message(&c.parent(), "Edit Commit Message", "", "Save", &msg)
+                        .await
                 else {
                     return;
                 };
-                let msg = v[0].text();
                 if msg.trim().is_empty() {
                     return;
                 }

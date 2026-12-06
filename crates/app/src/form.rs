@@ -245,3 +245,210 @@ pub async fn run(
             .collect(),
     )
 }
+
+/// Split a commit message into its summary line and body.
+fn split_message(msg: &str) -> (String, String) {
+    let msg = msg.trim();
+    match msg.split_once('\n') {
+        Some((title, body)) => (title.trim().to_owned(), body.trim().to_owned()),
+        None => (msg.to_owned(), String::new()),
+    }
+}
+
+/// Edit a commit message in its own dialog: a summary entry above a body editor.
+/// Resolves to the full message (`title\n\nbody`), or `None` when cancelled.
+///
+/// The dialog is large and fixed-size (a body that grows and shrinks with its text
+/// left stale pixels behind when lines were removed), and it only closes without
+/// asking when nothing was changed, so a stray click outside never loses an edit.
+pub async fn commit_message(
+    parent: &impl IsA<gtk::Widget>,
+    heading: &str,
+    note: &str,
+    submit: &str,
+    message: &str,
+) -> Option<String> {
+    let (title0, body0) = split_message(message);
+
+    let title = adw::EntryRow::builder()
+        .title("Summary")
+        .text(&title0)
+        .build();
+    let title_list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    title_list.append(&title);
+
+    let buffer = gtk::TextBuffer::new(None);
+    buffer.set_text(&body0);
+    let view = gtk::TextView::builder()
+        .buffer(&buffer)
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .top_margin(10)
+        .bottom_margin(10)
+        .left_margin(10)
+        .right_margin(10)
+        .accepts_tab(false)
+        .build();
+    crate::settings::register_code_view(&view);
+    let scroller = gtk::ScrolledWindow::builder()
+        .child(&view)
+        .vexpand(true)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .css_classes(["card"])
+        .overflow(gtk::Overflow::Hidden)
+        .build();
+    let body_label = gtk::Label::builder()
+        .label("Description")
+        .xalign(0.0)
+        .css_classes(["heading"])
+        .build();
+
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .margin_top(12)
+        .margin_bottom(18)
+        .margin_start(18)
+        .margin_end(18)
+        .build();
+    if !note.is_empty() {
+        content.append(
+            &gtk::Label::builder()
+                .label(note)
+                .wrap(true)
+                .xalign(0.0)
+                .css_classes(["dim-label"])
+                .build(),
+        );
+    }
+    content.append(&title_list);
+    content.append(&body_label);
+    content.append(&scroller);
+
+    let cancel = gtk::Button::with_label("Cancel");
+    let save = gtk::Button::builder()
+        .label(submit)
+        .css_classes(["suggested-action"])
+        .build();
+    let header = adw::HeaderBar::builder()
+        .show_start_title_buttons(false)
+        .show_end_title_buttons(false)
+        .build();
+    header.pack_start(&cancel);
+    header.pack_end(&save);
+
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&header);
+    toolbar.set_content(Some(&content));
+
+    let dialog = adw::Dialog::builder()
+        .title(heading)
+        .content_width(760)
+        .content_height(560)
+        .can_close(false)
+        .child(&toolbar)
+        .default_widget(&save)
+        .build();
+
+    let text = {
+        let (title, buffer) = (title.clone(), buffer.clone());
+        move || {
+            let t = title.text().trim().to_owned();
+            let b = buffer
+                .text(&buffer.start_iter(), &buffer.end_iter(), false)
+                .trim()
+                .to_owned();
+            (t, b)
+        }
+    };
+    {
+        let save = save.clone();
+        let check = {
+            let title = title.clone();
+            move || save.set_sensitive(!title.text().trim().is_empty())
+        };
+        check();
+        title.connect_changed(move |_| check());
+    }
+    title.set_activates_default(true);
+
+    let (tx, rx) = futures_channel_oneshot();
+    let tx = Rc::new(std::cell::RefCell::new(Some(tx)));
+    let finish = {
+        let dialog = dialog.clone();
+        let tx = tx.clone();
+        move |result: Option<String>| {
+            if let Some(tx) = tx.borrow_mut().take() {
+                let _ = tx.send(result);
+            }
+            dialog.force_close();
+        }
+    };
+    {
+        let finish = finish.clone();
+        let text = text.clone();
+        save.connect_clicked(move |_| {
+            let (t, b) = text();
+            if t.is_empty() {
+                return;
+            }
+            finish(Some(if b.is_empty() {
+                t
+            } else {
+                format!("{t}\n\n{b}")
+            }));
+        });
+    }
+    {
+        let dialog = dialog.clone();
+        cancel.connect_clicked(move |_| {
+            dialog.close();
+        });
+    }
+    {
+        let finish = finish.clone();
+        dialog.connect_close_attempt(move |dialog| {
+            if text() == (title0.clone(), body0.clone()) {
+                finish(None);
+                return;
+            }
+            let confirm = adw::AlertDialog::new(
+                Some("Discard Changes?"),
+                Some("The edited commit message will be lost."),
+            );
+            confirm.add_responses(&[("keep", "Keep Editing"), ("discard", "Discard")]);
+            confirm.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+            confirm.set_default_response(Some("keep"));
+            confirm.set_close_response("keep");
+            let finish = finish.clone();
+            confirm.connect_response(None, move |_, r| {
+                if r == "discard" {
+                    finish(None);
+                }
+            });
+            confirm.present(Some(dialog));
+        });
+    }
+    // Closing the parent window must still resolve the future.
+    dialog.connect_closed(move |_| {
+        if let Some(tx) = tx.borrow_mut().take() {
+            let _ = tx.send(None);
+        }
+    });
+
+    dialog.present(Some(parent));
+    let t = title.clone();
+    glib::idle_add_local_once(move || {
+        t.grab_focus();
+    });
+    rx.await.ok().flatten()
+}
+
+fn futures_channel_oneshot() -> (
+    futures_channel::oneshot::Sender<Option<String>>,
+    futures_channel::oneshot::Receiver<Option<String>>,
+) {
+    futures_channel::oneshot::channel()
+}
