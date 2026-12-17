@@ -302,3 +302,25 @@ fn drop_range_of_dependent_commits() {
     git_backend::drop_range(&loc, c1.trim(), 1).unwrap();
     assert_eq!(subjects(&loc), ["c4", "c0"]);
 }
+
+#[test]
+fn commit_and_stage_already_staged_deletion() {
+    let (loc, dir) = repo("staged-del");
+    commit(&loc, "a.txt", "a\n", "init");
+    commit(&loc, "b.txt", "b\n", "second");
+    loc.git(&["rm", "-q", "a.txt"]).unwrap();
+    loc.write_file("b.txt", b"B\n").unwrap();
+    git_backend::stage(&loc, &["a.txt"]).unwrap();
+    git_backend::commit_paths(
+        &loc,
+        &["a.txt", "b.txt"],
+        &[],
+        "del",
+        false,
+        &git_backend::SignOff::None,
+    )
+    .unwrap();
+    assert_eq!(loc.git(&["ls-files"]).unwrap(), "b.txt\n");
+    assert!(loc.git(&["status", "--porcelain"]).unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}

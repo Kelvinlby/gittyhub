@@ -242,8 +242,30 @@ pub fn file_diff(loc: &Location, change: &FileChange, staged: bool) -> Result<St
 }
 
 pub fn stage(loc: &Location, paths: &[&str]) -> Result<()> {
-    let mut args = vec!["add", "-A", "--"];
+    add_paths(loc, paths)
+}
+
+/// `git add -A` the given paths, skipping those it cannot match: paths in neither the work tree
+/// nor the index (a deletion that is already staged), which would make `git add` fail.
+fn add_paths(loc: &Location, paths: &[&str]) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut args = vec!["ls-files", "-z", "--cached", "--others", "--"];
     args.extend(paths);
+    let listed = loc.git(&args)?;
+    let present: std::collections::HashSet<&str> =
+        listed.split('\0').filter(|p| !p.is_empty()).collect();
+    let addable: Vec<&str> = paths
+        .iter()
+        .copied()
+        .filter(|p| present.contains(p) || present.iter().any(|f| f.starts_with(&format!("{p}/"))))
+        .collect();
+    if addable.is_empty() {
+        return Ok(());
+    }
+    let mut args = vec!["add", "-A", "--"];
+    args.extend(addable);
     loc.git(&args).map(drop)
 }
 
@@ -530,11 +552,7 @@ pub fn commit_paths(
     amend: bool,
     signoff: &SignOff,
 ) -> Result<()> {
-    if !include.is_empty() {
-        let mut args = vec!["add", "-A", "--"];
-        args.extend(include);
-        loc.git(&args)?;
-    }
+    add_paths(loc, include)?;
     if !exclude.is_empty() {
         if has_head(loc) {
             let mut args = vec!["reset", "-q", "--"];
