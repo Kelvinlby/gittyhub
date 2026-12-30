@@ -18,13 +18,8 @@ thread_local! {
     /// Every open tab in every window. Tabs can be dragged between windows, so the mapping
     /// from tab to repository lives here rather than in one window.
     static PAGES: RefCell<Vec<(adw::TabPage, Rc<RepoPage>)>> = const { RefCell::new(Vec::new()) };
-    /// Last session's windows that `--new-window` left unopened. They are saved along with the
-    /// open windows so the next launch still restores them.
-    static UNOPENED: RefCell<Vec<Vec<Location>>> = const { RefCell::new(Vec::new()) };
     /// Quitting the app: every window's tabs were already saved; closing them must not re-save.
     static QUITTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Set by `--new-window` on the first launch: open an empty window, don't restore tabs.
-    static START_EMPTY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn page_for(tp: &adw::TabPage) -> Option<Rc<RepoPage>> {
@@ -34,10 +29,6 @@ fn page_for(tp: &adw::TabPage) -> Option<Rc<RepoPage>> {
             .find(|(t, _)| t == tp)
             .map(|(_, r)| r.clone())
     })
-}
-
-pub fn set_start_empty() {
-    START_EMPTY.with(|s| s.set(true));
 }
 
 /// The windows to restore from the last session, if the user wants that.
@@ -57,21 +48,12 @@ fn last_session() -> Vec<Vec<Location>> {
 /// Call this when tabs change, not when a window merely closes: a closing window without tabs
 /// has nothing to remember and must not erase what is already saved.
 fn save_session() {
-    let mut windows: Vec<Vec<Location>> = WINDOWS.with(|ws| {
+    let windows: Vec<Vec<Location>> = WINDOWS.with(|ws| {
         ws.borrow()
             .iter()
             .map(|w| w.locations())
             .filter(|l| !l.is_empty())
             .collect()
-    });
-    UNOPENED.with(|u| {
-        let mut u = u.borrow_mut();
-        // Repositories opened again since then belong to their new window.
-        for w in u.iter_mut() {
-            w.retain(|l| !windows.iter().flatten().any(|open| open == l));
-        }
-        u.retain(|w| !w.is_empty());
-        windows.extend(u.iter().cloned());
     });
     settings::update(|s| {
         s.open_tabs = windows.first().cloned().unwrap_or_default();
@@ -93,11 +75,6 @@ pub fn quit_all() {
 pub fn activate(app: &adw::Application) {
     if let Some(w) = WINDOWS.with(|ws| ws.borrow().first().cloned()) {
         w.win.present();
-        return;
-    }
-    if START_EMPTY.with(|s| s.replace(false)) {
-        UNOPENED.with(|u| *u.borrow_mut() = last_session());
-        Window::build(app).win.present();
         return;
     }
     let sessions = last_session();

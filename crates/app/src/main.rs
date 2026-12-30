@@ -34,13 +34,15 @@ fn main() -> glib::ExitCode {
         None,
     );
     app.connect_handle_local_options(|app, opts| {
-        if opts.contains("new-window") {
-            if app.register(gio::Cancellable::NONE).is_ok() && app.is_remote() {
-                // Already running: ask that instance for a window and exit.
-                app.activate_action("new-window", None);
-                return std::ops::ControlFlow::Break(glib::ExitCode::SUCCESS);
-            }
-            window::set_start_empty();
+        // Already running: ask that instance for a window and exit. Otherwise this is a normal
+        // launch that restores the session: docks that isolate workspaces (Ubuntu Dock, Dash to
+        // Dock) start apps through their "New Window" action even when they aren't running.
+        if opts.contains("new-window")
+            && app.register(gio::Cancellable::NONE).is_ok()
+            && app.is_remote()
+        {
+            app.activate_action("new-window", None);
+            return std::ops::ControlFlow::Break(glib::ExitCode::SUCCESS);
         }
         std::ops::ControlFlow::Continue(())
     });
