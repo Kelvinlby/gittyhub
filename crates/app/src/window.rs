@@ -18,6 +18,9 @@ thread_local! {
     /// Every open tab in every window. Tabs can be dragged between windows, so the mapping
     /// from tab to repository lives here rather than in one window.
     static PAGES: RefCell<Vec<(adw::TabPage, Rc<RepoPage>)>> = const { RefCell::new(Vec::new()) };
+    /// Last session's windows that `--new-window` left unopened. They are saved along with the
+    /// open windows so the next launch still restores them.
+    static UNOPENED: RefCell<Vec<Vec<Location>>> = const { RefCell::new(Vec::new()) };
     /// Quitting the app: every window's tabs were already saved; closing them must not re-save.
     static QUITTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Set by `--new-window` on the first launch: open an empty window, don't restore tabs.
@@ -37,14 +40,38 @@ pub fn set_start_empty() {
     START_EMPTY.with(|s| s.set(true));
 }
 
+/// The windows to restore from the last session, if the user wants that.
+fn last_session() -> Vec<Vec<Location>> {
+    let s = settings::get();
+    if !s.restore_tabs {
+        return Vec::new();
+    }
+    if s.open_windows.is_empty() && !s.open_tabs.is_empty() {
+        return vec![s.open_tabs];
+    }
+    s.open_windows
+}
+
 /// Locations of every tab, window by window, for the next launch.
+///
+/// Call this when tabs change, not when a window merely closes: a closing window without tabs
+/// has nothing to remember and must not erase what is already saved.
 fn save_session() {
-    let windows: Vec<Vec<Location>> = WINDOWS.with(|ws| {
+    let mut windows: Vec<Vec<Location>> = WINDOWS.with(|ws| {
         ws.borrow()
             .iter()
             .map(|w| w.locations())
             .filter(|l| !l.is_empty())
             .collect()
+    });
+    UNOPENED.with(|u| {
+        let mut u = u.borrow_mut();
+        // Repositories opened again since then belong to their new window.
+        for w in u.iter_mut() {
+            w.retain(|l| !windows.iter().flatten().any(|open| open == l));
+        }
+        u.retain(|w| !w.is_empty());
+        windows.extend(u.iter().cloned());
     });
     settings::update(|s| {
         s.open_tabs = windows.first().cloned().unwrap_or_default();
@@ -52,9 +79,8 @@ fn save_session() {
     });
 }
 
-/// Quit: remember every window's tabs, then close them all.
+/// Quit: close every window, keeping the session as saved when tabs last changed.
 pub fn quit_all() {
-    save_session();
     QUITTING.with(|q| q.set(true));
     let windows: Vec<adw::ApplicationWindow> =
         WINDOWS.with(|ws| ws.borrow().iter().map(|w| w.win.clone()).collect());
@@ -70,15 +96,12 @@ pub fn activate(app: &adw::Application) {
         return;
     }
     if START_EMPTY.with(|s| s.replace(false)) {
+        UNOPENED.with(|u| *u.borrow_mut() = last_session());
         Window::build(app).win.present();
         return;
     }
-    let s = settings::get();
-    let mut sessions = s.open_windows.clone();
-    if sessions.is_empty() && !s.open_tabs.is_empty() {
-        sessions.push(s.open_tabs.clone());
-    }
-    if !s.restore_tabs || sessions.is_empty() {
+    let sessions = last_session();
+    if sessions.is_empty() {
         Window::build(app).win.present();
         return;
     }
@@ -92,7 +115,11 @@ pub fn activate(app: &adw::Application) {
 }
 
 /// Open repositories given on the command line, in the existing window if there is one.
+/// On launch they join the restored session rather than replacing it.
 pub fn open_paths(app: &adw::Application, paths: &[PathBuf]) {
+    if WINDOWS.with(|ws| ws.borrow().is_empty()) {
+        activate(app);
+    }
     let w = WINDOWS
         .with(|ws| ws.borrow().first().cloned())
         .unwrap_or_else(|| Window::build(app));
@@ -480,17 +507,16 @@ impl Window {
                 if let Some(w) = weak.upgrade() {
                     let quitting = QUITTING.with(|q| q.get());
                     let last = WINDOWS.with(|ws| ws.borrow().len()) <= 1;
-                    // Closing the last window is quitting: remember its tabs. Closing one of
-                    // several just forgets that window's tabs.
-                    if last && !quitting {
-                        save_session();
-                    }
                     for i in 0..w.tab_view.n_pages() {
                         let tp = w.tab_view.nth_page(i);
                         PAGES.with(|p| p.borrow_mut().retain(|(t, _)| *t != tp));
                     }
                     WINDOWS.with(|ws| ws.borrow_mut().retain(|x| !Rc::ptr_eq(x, &w)));
-                    if !last && !quitting {
+                    // Closing the last window is quitting: its tabs stay saved. Closing one of
+                    // several forgets that window's tabs, unless only empty windows remain.
+                    let others_have_tabs =
+                        WINDOWS.with(|ws| ws.borrow().iter().any(|x| x.tab_view.n_pages() > 0));
+                    if !last && !quitting && others_have_tabs {
                         save_session();
                     }
                 }
